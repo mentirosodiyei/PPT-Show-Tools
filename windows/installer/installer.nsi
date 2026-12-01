@@ -3,7 +3,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.10.1"
+  !define VERSION "0.10.2"
 !endif
 !ifndef EXE
   !define EXE "PPTShowTools.exe"
