@@ -308,5 +308,38 @@ class Details(Work):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((json.loads(r.stdout)['width'], json.loads(r.stdout)['height']), (1920 * 9525, 1080 * 9525))
 
+# Field report (December 2026): identifiers near the limit, written by some tools,
+# made a merge of eight presentations fail with "Too many slide identifiers".
+class IdentifiersNearTheLimit(Work):
+    def deck(self, path, master, layout, slide='256'):
+        folder = self.d / 'src'; folder.mkdir(exist_ok=True)
+        (folder / 'clip.mp4').write_bytes(b'x'); (folder / 'poster.png').write_bytes(png(16, 9))
+        subprocess.run(['python3', str(Path(__file__).with_name('video_deck.py')), str(folder), str(path)], check=True)
+        def change(p):
+            p['ppt/presentation.xml'] = p['ppt/presentation.xml'].replace(b'id="2147483648"', f'id="{master}"'.encode()).replace(b'sldId id="256"', f'sldId id="{slide}"'.encode())
+            p['ppt/slideMasters/slideMaster1.xml'] = p['ppt/slideMasters/slideMaster1.xml'].replace(b'id="2147483649"', f'id="{layout}"'.encode())
+        edit(path, change)
+
+    def merge(self, *decks):
+        o = self.d / 'o.pptx'
+        r = run('--merge', o, *decks)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(all(not v['issues'] for v in report(o)['validation']), report(o)['validation'])
+        xml = parts(o)['ppt/presentation.xml'].decode()
+        ids = re.findall(r'<p:sldMasterId id="(\d+)"', xml) + re.findall(r'<p:sldId id="(\d+)"', xml)
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue(all(int(i) <= 4294967295 for i in ids))
+
+    def test_imported_files_with_ids_at_the_limit(self):
+        decks = [self.d / f'd{i}.pptx' for i in range(8)]
+        self.deck(decks[0], 2147483648, 2147483649)
+        for d in decks[1:]: self.deck(d, 4294967295, 4294967294)
+        self.merge(*decks)
+
+    def test_a_first_file_with_ids_at_the_limit_uses_the_gaps(self):
+        a, b = self.d / 'a.pptx', self.d / 'b.pptx'
+        self.deck(a, 4294967294, 4294967295, slide='2147483647'); self.deck(b, 2147483648, 2147483649)
+        self.merge(a, b)
+
 if __name__ == '__main__':
     unittest.main()

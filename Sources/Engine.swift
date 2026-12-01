@@ -415,6 +415,29 @@ func macroParts(_ root: URL) -> [String] {
     return found.sorted()
 }
 
+/// Hands out identifiers in `range` that are not in `used`: first above the
+/// highest used one, then in the gaps below it. Same as IdAllocator on Windows.
+struct IDAllocator {
+    let range: ClosedRange<UInt64>
+    var used: Set<UInt64>
+    var next: UInt64
+    var wrapped = false
+    init(range: ClosedRange<UInt64>, used: [UInt64]) {
+        self.range = range; self.used = Set(used)
+        next = used.filter(range.contains).max().map { $0 + 1 } ?? range.lowerBound
+    }
+    mutating func take() throws -> UInt64 {
+        while true {
+            if next > range.upperBound {
+                guard !wrapped else { try fail("Too many slide identifiers to create a valid presentation.") }
+                wrapped = true; next = range.lowerBound
+            }
+            let id = next; next += 1
+            if used.insert(id).inserted { return id }
+        }
+    }
+}
+
 /// Whether a presentation holds macros (VBA), whatever their part names.
 func packageHasMacros(_ input: URL) throws -> Bool {
     let fm = FileManager.default, dir = fm.temporaryDirectory.appendingPathComponent("PPTShowTools-Macros-" + UUID().uuidString)
@@ -511,29 +534,24 @@ struct OpenXMLMerger {
             if let warning = externalLinkWarning(inputs[i].lastPathComponent, automaticExternalTargets(dir)) { warnings.append(warning) }
         }
         let baseTypes = ct.rootElement()!
-        // ST_SlideId allows 256…2147483647; reject anything that would overflow.
-        let highestSlide = children(list(root, "sldIdLst")!, "sldId").compactMap { Int64(attr($0, "id")) }.max() ?? 255
-        guard highestSlide < 2147483647 else { try fail("Too many slide identifiers to create a valid presentation.") }
-        var nextSlide = UInt32(highestSlide + 1)
-        var nextMaster: UInt64 = 2147483648
-        for d in docs {
-            if let masters = list(d.rootElement()!, "sldMasterIdLst") {
-                for m in children(masters, "sldMasterId") {
-                    if let id = UInt64(attr(m, "id")), id < UInt64(UInt32.max) { nextMaster = max(nextMaster, id + 1) }
+        // New identifiers avoid only those the first presentation keeps: imported
+        // masters, layouts and slides are all renumbered. Gaps are used when the
+        // numbers above the highest one run out (some tools write ids near the limit).
+        // ST_SlideId allows 256…2147483647; masters and layouts share 2147483648…4294967295.
+        let baseSlideIDs = children(list(root, "sldIdLst")!, "sldId").map { UInt64(attr($0, "id")) }
+        guard baseSlideIDs.allSatisfy({ $0.map { (256...2147483647).contains($0) } ?? false }) else {
+            try fail("“\(inputs[0].lastPathComponent)” has a slide identifier outside the range PowerPoint allows (256–2147483647).")
+        }
+        var slideIDs = IDAllocator(range: 256...2147483647, used: baseSlideIDs.compactMap { $0 })
+        var baseMasterIDs: [UInt64] = list(root, "sldMasterIdLst").map { children($0, "sldMasterId").compactMap { UInt64(attr($0, "id")) } } ?? []
+        if let en = fm.enumerator(at: base.appendingPathComponent("ppt/slideMasters"), includingPropertiesForKeys: nil) {
+            for case let url as URL in en where url.pathExtension == "xml" {
+                for node in try parseXML(at: url).nodes(forXPath: "//*[local-name() = 'sldLayoutId']") {
+                    if let e = node as? XMLElement, let id = UInt64(attr(e, "id")) { baseMasterIDs.append(id) }
                 }
             }
         }
-        // Master and layout IDs share a presentation-wide identifier space.
-        for dir in roots {
-            if let en = fm.enumerator(at: dir.appendingPathComponent("ppt/slideMasters"), includingPropertiesForKeys: nil) {
-                for case let url as URL in en where url.pathExtension == "xml" {
-                    let d = try parseXML(at: url)
-                    for node in try d.nodes(forXPath: "//*[local-name() = 'sldLayoutId']") {
-                        if let e = node as? XMLElement, let id = UInt64(attr(e, "id")), id < UInt64(UInt32.max) { nextMaster = max(nextMaster, id + 1) }
-                    }
-                }
-            }
-        }
+        var masterIDs = IDAllocator(range: 2147483648...4294967295, used: baseMasterIDs)
         var relNumber = 0
         func addRel(_ type: String, _ target: String) -> String {
             var id: String
@@ -586,7 +604,7 @@ struct OpenXMLMerger {
                 for case let url as URL in en where url.pathExtension == "xml" {
                     let d = try parseXML(at: url)
                     for node in try d.nodes(forXPath: "//*[local-name() = 'sldLayoutId']") {
-                        if let e = node as? XMLElement { set(e, "id", String(nextMaster)); nextMaster += 1 }
+                        if let e = node as? XMLElement { set(e, "id", String(try masterIDs.take())) }
                     }
                     try serializedXML(d).write(to: url, options: .atomic)
                 }
@@ -629,8 +647,7 @@ struct OpenXMLMerger {
                     guard let rel = byID[rid(e)] else { try fail("Missing presentation relationship") }
                     let newRID = addRel(attr(rel, "Type"), importedTarget(attr(rel, "Target"), owner: "ppt/presentation.xml", prefix: prefix))
                     let node = e.copy() as! XMLElement; setRID(node, newRID)
-                    if child == "sldId" { set(node, "id", String(nextSlide)); nextSlide += 1 }
-                    else { set(node, "id", String(nextMaster)); nextMaster += 1 }
+                    set(node, "id", String(child == "sldId" ? try slideIDs.take() : try masterIDs.take()))
                     targetList!.addChild(node)
                 }
             }
@@ -674,8 +691,6 @@ struct OpenXMLMerger {
                 for e in children(baseTypes, "Override") where attr(e, "PartName") == "/" + prefix + part { e.detach() }
             }
         }
-        // ST_SlideId allows 256…2147483647; ST_SlideMasterId starts at 2147483648.
-        guard nextSlide <= 2147483648, nextMaster <= 4294967296 else { try fail("Too many slide identifiers to create a valid presentation.") }
         try write(pres, base, "ppt/presentation.xml"); try write(rels, base, "ppt/_rels/presentation.xml.rels"); try write(ct, base, "[Content_Types].xml")
         let archive = temp.appendingPathComponent("result.zip")
         try run("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--noextattr", base.path, archive.path])

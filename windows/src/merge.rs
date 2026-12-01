@@ -146,6 +146,38 @@ fn mkdir(p: &Path) -> Result<()> {
     std::fs::create_dir_all(p).or_else(|e| fail(format!("Cannot create {}: {e}", p.display())))
 }
 
+/// Hands out identifiers in `low..=high` that are not in `used`: first above the
+/// highest used one, then in the gaps below it. Same as IDAllocator on macOS.
+struct IdAllocator {
+    low: u64,
+    high: u64,
+    used: std::collections::HashSet<u64>,
+    next: u64,
+    wrapped: bool,
+}
+impl IdAllocator {
+    fn new(low: u64, high: u64, used: Vec<u64>) -> IdAllocator {
+        let next = used.iter().copied().filter(|v| (low..=high).contains(v)).max().map(|m| m + 1).unwrap_or(low);
+        IdAllocator { low, high, used: used.into_iter().collect(), next, wrapped: false }
+    }
+    fn take(&mut self) -> Option<u64> {
+        loop {
+            if self.next > self.high {
+                if self.wrapped {
+                    return None;
+                }
+                self.wrapped = true;
+                self.next = self.low;
+            }
+            let id = self.next;
+            self.next += 1;
+            if self.used.insert(id) {
+                return Some(id);
+            }
+        }
+    }
+}
+
 /// Whether a presentation holds macros (VBA), whatever their part names.
 pub fn has_macros(input: &Path) -> Result<bool> {
     let temp = TempDir::new("PPTShowTools-Macros")?;
@@ -230,33 +262,22 @@ pub fn merge_with(inputs: &[PathBuf], output: &Path, fixed: Option<(i64, i64)>, 
             warnings.push(w);
         }
     }
-    // ST_SlideId allows 256…2147483647; reject anything that would overflow.
-    let highest_slide = docs[0].root.child("sldIdLst").and_then(|l| l.named("sldId").filter_map(|e| e.attr("id").parse::<u64>().ok()).max()).unwrap_or(255);
-    if highest_slide >= 2147483647 {
-        return fail("Too many slide identifiers to create a valid presentation.");
+    // New identifiers avoid only those the first presentation keeps: imported
+    // masters, layouts and slides are all renumbered. Gaps are used when the
+    // numbers above the highest one run out (some tools write ids near the limit).
+    // ST_SlideId allows 256…2147483647; masters and layouts share 2147483648…4294967295.
+    let base_slide_ids: Vec<Option<u64>> = docs[0].root.child("sldIdLst").map(|l| l.named("sldId").map(|e| e.attr("id").parse::<u64>().ok()).collect()).unwrap_or_default();
+    if !base_slide_ids.iter().all(|id| id.is_some_and(|v| (256..=2147483647).contains(&v))) {
+        return fail(format!("“{}” has a slide identifier outside the range PowerPoint allows (256–2147483647).", file_name(&inputs[0])));
     }
-    let mut next_slide: u64 = highest_slide + 1;
-    let mut next_master: u64 = 2147483648;
-    for d in &docs {
-        if let Some(m) = d.root.child("sldMasterIdLst") {
-            for e in m.named("sldMasterId") {
-                if let Ok(id) = e.attr("id").parse::<u64>() {
-                    next_master = next_master.max(id.min(u32::MAX as u64) + 1);
-                }
-            }
-        }
+    let mut slide_ids = IdAllocator::new(256, 2147483647, base_slide_ids.into_iter().flatten().collect());
+    let mut base_master_ids: Vec<u64> = docs[0].root.child("sldMasterIdLst").map(|m| m.named("sldMasterId").filter_map(|e| e.attr("id").parse().ok()).collect()).unwrap_or_default();
+    let base_masters = roots[0].join("ppt").join("slideMasters");
+    for part in package_files(&base_masters).iter().filter(|p| p.ends_with(".xml")) {
+        let d = read_xml(&base_masters, part)?;
+        base_master_ids.extend(d.root.descendants("sldLayoutId").iter().filter_map(|e| e.attr("id").parse::<u64>().ok()));
     }
-    // Master and layout IDs share a presentation-wide identifier space.
-    for dir in &roots {
-        for part in package_files(&dir.join("ppt").join("slideMasters")).iter().filter(|p| p.ends_with(".xml")) {
-            let d = read_xml(&dir.join("ppt").join("slideMasters"), part)?;
-            for e in d.root.descendants("sldLayoutId") {
-                if let Ok(id) = e.attr("id").parse::<u64>() {
-                    next_master = next_master.max(id.min(u32::MAX as u64) + 1);
-                }
-            }
-        }
-    }
+    let mut master_ids = IdAllocator::new(2147483648, 4294967295, base_master_ids);
     let mut rel_number = 0;
     let mut add_rel = |rels: &mut crate::xml::Document, kind: &str, target: &str| -> String {
         let mut id;
@@ -341,12 +362,18 @@ pub fn merge_with(inputs: &[PathBuf], output: &Path, fixed: Option<(i64, i64)>, 
         let masters = dest.join("ppt").join("slideMasters");
         for part in package_files(&masters).iter().filter(|p| p.ends_with(".xml")) {
             let mut d = read_xml(&masters, part)?;
+            let mut failed = false;
             d.root.visit_mut(&mut |e| {
                 if e.local() == "sldLayoutId" {
-                    e.set_attr("id", &next_master.to_string());
-                    next_master += 1;
+                    match master_ids.take() {
+                        Some(id) => e.set_attr("id", &id.to_string()),
+                        None => failed = true,
+                    }
                 }
             });
+            if failed {
+                return fail("Too many slide identifiers to create a valid presentation.");
+            }
             write_xml(&d, &masters, part)?;
         }
         let src_ct = read_xml(source, "[Content_Types].xml")?;
@@ -392,13 +419,8 @@ pub fn merge_with(inputs: &[PathBuf], output: &Path, fixed: Option<(i64, i64)>, 
                 let new_rid = add_rel(&mut rels, rel.attr("Type"), &imported_target(rel.attr("Target"), "ppt/presentation.xml", &prefix));
                 let mut node = e.clone();
                 node.set_attr_ns(R_NS, "id", &r_prefix, &new_rid);
-                if child_name == "sldId" {
-                    node.set_attr("id", &next_slide.to_string());
-                    next_slide += 1;
-                } else {
-                    node.set_attr("id", &next_master.to_string());
-                    next_master += 1;
-                }
+                let Some(id) = (if child_name == "sldId" { slide_ids.take() } else { master_ids.take() }) else { return fail("Too many slide identifiers to create a valid presentation.") };
+                node.set_attr("id", &id.to_string());
                 imported.push(node);
             }
             let target_list = pres.root.child_mut(list_name).expect("list inserted above");
@@ -457,9 +479,6 @@ pub fn merge_with(inputs: &[PathBuf], output: &Path, fixed: Option<(i64, i64)>, 
         }
     }
     // ST_SlideId allows 256…2147483647.
-    if next_slide > 2147483648 || next_master > 4294967296 {
-        return fail("Too many slide identifiers to create a valid presentation.");
-    }
     write_xml(pres, &base, "ppt/presentation.xml")?;
     write_xml(&rels, &base, "ppt/_rels/presentation.xml.rels")?;
     write_xml(&ct, &base, "[Content_Types].xml")?;

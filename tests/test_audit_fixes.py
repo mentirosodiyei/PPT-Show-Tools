@@ -116,7 +116,7 @@ class SizesAndIds(unittest.TestCase):
             fixture(a); fixture(b)
             p = parts(a); p['ppt/presentation.xml'] = p['ppt/presentation.xml'].replace(b'id="256"', b'id="4294967295"'); write(a, p.items())
             r = run('--merge', o, a, b)
-            self.assertEqual(r.returncode, 1); self.assertIn('Too many slide identifiers', r.stderr)
+            self.assertEqual(r.returncode, 1); self.assertIn('slide identifier outside the range', r.stderr)
 
 class Verifier(unittest.TestCase):
     def merged(self, d, with_font=False):
