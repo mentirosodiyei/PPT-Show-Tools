@@ -71,7 +71,7 @@ struct PPTShowToolsApp: App {
 
     /// Same commands as the Windows build, used by the test suite.
     static func runCommandLine(_ all: [String]) -> Int32 {
-        var args: [String] = [], size: String?, layout = "one", transition = "none", advance: String?, background = "000000", kinds = "images,audio,video", slides = "all", i = 0
+        var args: [String] = [], size: String?, layout = "one", transition = "none", advance: String?, background = "000000", kinds = "images,audio,video", slides = "all", order = "shown", i = 0
         while i < all.count {
             // --fit-non169 is accepted for compatibility: every size is now adapted.
             if all[i] == "--fit-non169" { i += 1; continue }
@@ -81,6 +81,7 @@ struct PPTShowToolsApp: App {
             if all[i] == "--advance", i + 1 < all.count { advance = all[i + 1]; i += 2; continue }
             if all[i] == "--kinds", i + 1 < all.count { kinds = all[i + 1]; i += 2; continue }
             if all[i] == "--slides", i + 1 < all.count { slides = all[i + 1]; i += 2; continue }
+            if all[i] == "--order", i + 1 < all.count { order = all[i + 1]; i += 2; continue }
             if all[i] == "--background", i + 1 < all.count { background = all[i + 1].replacingOccurrences(of: "#", with: ""); i += 2; continue }
             args.append(all[i]); i += 1
         }
@@ -129,11 +130,12 @@ struct PPTShowToolsApp: App {
             case "--images-to-ppt" where args.count >= 4:
                 guard let chosenLayout = ImageLayout(rawValue: layout) else { try fail("--layout must be one, four or random.") }
                 guard let chosenTransition = SlideTransition(rawValue: transition) else { try fail("--transition must be one of: " + SlideTransition.allCases.map(\.rawValue).joined(separator: ", ") + ".") }
+                guard ["shown", "random"].contains(order) else { try fail("--order must be shown or random.") }
                 var seconds: Double? = nil
                 if let advance { guard let value = Double(advance) else { try fail("--advance takes seconds, for example 5.") }; seconds = value }
                 let output = URL(fileURLWithPath: args[2])
                 do {
-                    try printJSON(try PresentationTools.imagesToPPT(inputs: paths(3), output: output, fixedSize: fixed, layout: chosenLayout, transition: chosenTransition, advance: seconds, background: background)); return 0
+                    try printJSON(try PresentationTools.imagesToPPT(inputs: paths(3), output: output, fixedSize: fixed, layout: chosenLayout, transition: chosenTransition, advance: seconds, background: background, shuffle: order == "random")); return 0
                 } catch {
                     let log = PresentationTools.logFailure(output: output, error: error)
                     fputs(error.localizedDescription + "\nLog: " + log + "\n", stderr); return 1
@@ -168,7 +170,7 @@ struct PPTShowToolsApp: App {
                    PPTShowTools --pdf-to-ppt output.pptx input.pdf
                    PPTShowTools --extract-notes output.pptx input.pptx
                    PPTShowTools --extract-media [--kinds images,audio,video] [--slides all|1-3,5] destination-folder input.pptx
-                   PPTShowTools --images-to-ppt [--size WxH] [--layout one|four|random] [--transition none|fade|push|wipe|split|cover|dissolve|zoom|random] [--advance SECONDS] [--background RRGGBB] output.pptx image-or-folder […]
+                   PPTShowTools --images-to-ppt [--size WxH] [--layout one|four|random] [--transition none|fade|push|wipe|split|cover|dissolve|zoom|random] [--advance SECONDS] [--background RRGGBB] [--order shown|random] output.pptx image-or-folder […]
             """)
         } catch {
             fputs(error.localizedDescription + "\n", stderr); return 1

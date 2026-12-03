@@ -63,7 +63,7 @@ fn run_cli(all: &[String]) -> i32 {
     let mut args: Vec<&String> = vec![];
     let mut size: Option<&String> = None;
     let (mut layout, mut transition, mut advance, mut background) = ("one".to_string(), "none".to_string(), None::<String>, "000000".to_string());
-    let (mut kinds, mut slides) = ("images,audio,video".to_string(), "all".to_string());
+    let (mut kinds, mut slides, mut order) = ("images,audio,video".to_string(), "all".to_string(), "shown".to_string());
     let mut i = 0;
     while i < all.len() {
         // --fit-non169 is accepted for compatibility: every size is now adapted.
@@ -76,10 +76,11 @@ fn run_cli(all: &[String]) -> i32 {
             i += 2;
             continue;
         }
-        if ["--layout", "--transition", "--advance", "--background", "--kinds", "--slides"].contains(&all[i].as_str()) && i + 1 < all.len() {
+        if ["--layout", "--transition", "--advance", "--background", "--kinds", "--slides", "--order"].contains(&all[i].as_str()) && i + 1 < all.len() {
             match all[i].as_str() {
                 "--kinds" => kinds = all[i + 1].clone(),
                 "--slides" => slides = all[i + 1].clone(),
+                "--order" => order = all[i + 1].clone(),
                 "--layout" => layout = all[i + 1].clone(),
                 "--background" => background = all[i + 1].trim_start_matches('#').to_string(),
                 "--transition" => transition = all[i + 1].clone(),
@@ -160,12 +161,15 @@ fn run_cli(all: &[String]) -> i32 {
             }
             "--images-to-ppt" if args.len() >= 4 => {
                 let Some(chosen) = images::ImageLayout::parse(&layout) else { return fail("--layout must be one, four or random.") };
+                if order != "shown" && order != "random" {
+                    return fail("--order must be shown or random.");
+                }
                 let seconds = match &advance {
                     Some(a) => Some(a.parse::<f64>().or_else(|_| fail("--advance takes seconds, for example 5."))?),
                     None => None,
                 };
                 let output = PathBuf::from(args[2]);
-                match images::images_to_ppt(&paths(3), &output, fixed, chosen, &transition, seconds, &background) {
+                match images::images_to_ppt(&paths(3), &output, fixed, chosen, &transition, seconds, &background, order == "random") {
                     Ok(r) => {
                         print_json(&r)?;
                         Ok(0)
@@ -207,7 +211,7 @@ fn run_cli(all: &[String]) -> i32 {
                 println!("{} slides. Report: {}", report.total_slides, report_path(args[2]));
                 Ok(if report.structural_validation_passed() { 0 } else { 2 })
             }
-            _ => fail("Usage: PPTShowTools --merge [--size WxH] output.pptx input1.pptx input2.pptx […]\n       PPTShowTools --merge-powerpoint [--size WxH] output.pptx input1.pptx input2.pptx […]\n       PPTShowTools --resize [--size WxH] output.pptx input.pptx\n       PPTShowTools --pdf-to-ppt [--size WxH] output.pptx input.pdf\n       PPTShowTools --extract-notes output.pptx input.pptx\n       PPTShowTools --extract-media [--kinds images,audio,video] [--slides all|1-3,5] destination-folder input.pptx\n       PPTShowTools --images-to-ppt [--size WxH] [--layout one|four|random] [--transition none|fade|push|wipe|split|cover|dissolve|zoom|random] [--advance SECONDS] [--background RRGGBB] output.pptx image-or-folder […]"),
+            _ => fail("Usage: PPTShowTools --merge [--size WxH] output.pptx input1.pptx input2.pptx […]\n       PPTShowTools --merge-powerpoint [--size WxH] output.pptx input1.pptx input2.pptx […]\n       PPTShowTools --resize [--size WxH] output.pptx input.pptx\n       PPTShowTools --pdf-to-ppt [--size WxH] output.pptx input.pdf\n       PPTShowTools --extract-notes output.pptx input.pptx\n       PPTShowTools --extract-media [--kinds images,audio,video] [--slides all|1-3,5] destination-folder input.pptx\n       PPTShowTools --images-to-ppt [--size WxH] [--layout one|four|random] [--transition none|fade|push|wipe|split|cover|dissolve|zoom|random] [--advance SECONDS] [--background RRGGBB] [--order shown|random] output.pptx image-or-folder […]"),
         }
     })();
     match result {

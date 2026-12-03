@@ -12,6 +12,7 @@ struct MainView: View {
     @AppStorage("customWidth") private var customWidth = 1920
     @AppStorage("customHeight") private var customHeight = 1080
     @AppStorage("imageLayout") private var imageLayout = ImageLayout.one.rawValue
+    @AppStorage("imageShuffle") private var imageShuffle = false
     @AppStorage("imageTransition") private var imageTransition = SlideTransition.fade.rawValue
     @AppStorage("imageAdvance") private var imageAdvance = 0   // seconds; 0 = on click
     @AppStorage("imageBackground") private var imageBackground = "000000"   // RRGGBB, for several per slide
@@ -313,6 +314,7 @@ struct MainView: View {
                         if let n = Int(digits), n > 0, n <= 3600 { imageAdvance = n }
                     }
                 Text("s")
+                Toggle("Random order", isOn: $imageShuffle).padding(.leading, 16)
             }
             HStack {
                 Button("Add images…") {
@@ -348,7 +350,7 @@ struct MainView: View {
         let fixed: (Int64, Int64)?
         do { fixed = try SlideSizeChoice.fixedSize(choice: sizeChoice, width: customWidth, height: customHeight) } catch { status = error.localizedDescription; return }
         let inputs = images, layout = ImageLayout(rawValue: imageLayout) ?? .one, transition = SlideTransition(rawValue: imageTransition) ?? .none
-        let advance = imageAdvance > 0 ? Double(imageAdvance) : nil, background = imageBackground
+        let advance = imageAdvance > 0 ? Double(imageAdvance) : nil, background = imageBackground, shuffle = imageShuffle
         let panel = NSSavePanel()
         let folder = inputs.first?.deletingLastPathComponent()
         panel.directoryURL = folder
@@ -358,7 +360,7 @@ struct MainView: View {
         busy = true; toolReport = nil; mergeResult = nil; status = "Creating and checking…"
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let report = try PresentationTools.imagesToPPT(inputs: inputs, output: output, fixedSize: fixed, layout: layout, transition: transition, advance: advance, background: background)
+                let report = try PresentationTools.imagesToPPT(inputs: inputs, output: output, fixedSize: fixed, layout: layout, transition: transition, advance: advance, background: background, shuffle: shuffle)
                 let pictures = report.checks.first ?? ""
                 DispatchQueue.main.async { toolReport = report; busy = false; status = pictures + ". Checks passed; review the appearance in PowerPoint." }
             } catch {

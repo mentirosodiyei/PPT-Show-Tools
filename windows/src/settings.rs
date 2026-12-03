@@ -56,6 +56,8 @@ pub struct Settings {
     pub image_advance: i64,
     /// Background colour (RRGGBB) when there are several pictures per slide.
     pub image_background: String,
+    /// Images to PowerPoint: shuffle the pictures instead of keeping the order shown.
+    pub image_shuffle: bool,
     /// Extract media: which kinds are ticked.
     pub media_images: bool,
     pub media_audio: bool,
@@ -66,7 +68,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { slide_size: SizeChoice::Automatic, custom_width: 1920, custom_height: 1080, image_layout: "one".into(), image_transition: "fade".into(), image_advance: 0, image_background: "000000".into(), media_images: true, media_audio: true, media_video: true, check_updates: true, skipped_version: String::new() }
+        Settings { slide_size: SizeChoice::Automatic, custom_width: 1920, custom_height: 1080, image_layout: "one".into(), image_transition: "fade".into(), image_advance: 0, image_background: "000000".into(), image_shuffle: false, media_images: true, media_audio: true, media_video: true, check_updates: true, skipped_version: String::new() }
     }
 }
 

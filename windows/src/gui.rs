@@ -471,6 +471,7 @@ impl App {
         let transition = self.settings.image_transition.clone();
         let advance = (self.settings.image_advance > 0).then_some(self.settings.image_advance as f64);
         let background = self.settings.image_background.clone();
+        let shuffle = self.settings.image_shuffle;
         let folder = inputs.first().and_then(|f| f.parent().map(Path::to_path_buf));
         let name = folder.as_ref().map(|f| file_name(f)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Pictures".into());
         let mut dialog = rfd::FileDialog::new().set_file_name(format!("{name}.pptx")).add_filter("PowerPoint", &["pptx"]);
@@ -485,7 +486,7 @@ impl App {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = crate::images::images_to_ppt(&inputs, &output, fixed, layout, &transition, advance, &background).map_err(|e| {
+            let result = crate::images::images_to_ppt(&inputs, &output, fixed, layout, &transition, advance, &background, shuffle).map_err(|e| {
                 let log = crate::reports::log_failure(&output, &e.to_string());
                 format!("STOPPED: {e}\nLog: {log}")
             });
@@ -867,6 +868,8 @@ impl App {
                 }
                 self.advance_text = text;
                 ui.label(RichText::new("s").font(regular(BODY)).color(p.text));
+                ui.add_space(16.0);
+                checkbox(ui, p, &mut self.settings.image_shuffle, "Random order");
             });
         });
         if self.settings != before {

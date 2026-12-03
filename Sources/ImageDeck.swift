@@ -122,6 +122,13 @@ extension PresentationTools {
     /// SplitMix64: the same random layouts on macOS and Windows for the same seed.
     struct SplitMix { var state: UInt64; mutating func next() -> UInt64 { state &+= 0x9E3779B97F4A7C15; var z = state; z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) &* 0x94D049BB133111EB; return z ^ (z >> 31) } }
 
+    /// Fisher–Yates with SplitMix64: the same order on macOS and Windows for the same seed.
+    static func shuffled<T>(_ items: [T], seed: UInt64) -> [T] {
+        var out = items, random = SplitMix(state: seed ^ 0x5348_5546_464C_4521)
+        for i in stride(from: out.count - 1, to: 0, by: -1) { out.swapAt(i, Int(random.next() % UInt64(i + 1))) }
+        return out
+    }
+
     /// How many pictures go on each slide.
     static func groups(_ total: Int, _ layout: ImageLayout, seed: UInt64) -> [Int] {
         var out: [Int] = [], left = total, random = SplitMix(state: seed)
@@ -137,7 +144,7 @@ extension PresentationTools {
         return out
     }
 
-    static func imagesToPPT(inputs: [URL], output: URL, fixedSize: (Int64, Int64)? = nil, layout: ImageLayout = .one, transition: SlideTransition = .none, advance: Double? = nil, background: String = "000000") throws -> ToolReport {
+    static func imagesToPPT(inputs: [URL], output: URL, fixedSize: (Int64, Int64)? = nil, layout: ImageLayout = .one, transition: SlideTransition = .none, advance: Double? = nil, background: String = "000000", shuffle: Bool = false) throws -> ToolReport {
         let files = imageFiles(in: inputs)
         guard !files.isEmpty else { try fail("No images found. Add JPEG, PNG, GIF, HEIC, WebP, AVIF, TIFF or BMP files, or a folder that contains them.") }
         guard files.count <= maxImages else { try fail("There are \(files.count) images; at most \(maxImages) can go into one presentation.") }
@@ -155,6 +162,7 @@ extension PresentationTools {
         }
         guard !prepared.isEmpty else { try fail("None of the images could be read.") }
         let seed = UInt64(ProcessInfo.processInfo.environment["PPTSHOWTOOLS_RANDOM_SEED"] ?? "") ?? UInt64(Date().timeIntervalSince1970 * 1000)
+        if shuffle { prepared = shuffled(prepared, seed: seed) }
         let plan = groups(prepared.count, layout, seed: seed)
         let root = try temp(), staging = try temp(); defer { try? fm.removeItem(at: root); try? fm.removeItem(at: staging) }
         let staged = staging.appendingPathComponent("result.pptx")
@@ -195,7 +203,7 @@ extension PresentationTools {
         var limitations = ["Pictures are never cropped or stretched: each one fits whole in its space, centred, on " + (colour == "000000" ? "a black background." : "the chosen background colour (#\(colour))."), "JPEG, PNG and GIF pictures are kept byte for byte; other formats, and photos stored sideways, are converted (JPEG, or PNG with transparency)."]
         if !skipped.isEmpty { limitations.append("Skipped (unreadable): " + skipped.joined(separator: ", ") + ".") }
         let source = inputs.count == 1 ? inputs[0].path : "\(inputs.count) items"
-        let r = ToolReport(operation: "Images → PowerPoint (\(layout.title.lowercased()), transition: \(transition.title.lowercased())\(advance.map { ", every \(String(format: "%g", $0)) s" } ?? ""))", source: source, output: output.path, pages: pages, checks: ["\(prepared.count) pictures on \(plan.count) slides, in order", "Pictures verified by SHA-256 after saving", transitionXML.isEmpty ? "No transition" : "Transition on every slide"], limitations: limitations)
+        let r = ToolReport(operation: "Images → PowerPoint (\(layout.title.lowercased()), transition: \(transition.title.lowercased())\(advance.map { ", every \(String(format: "%g", $0)) s" } ?? "")\(shuffle ? ", random order" : ""))", source: source, output: output.path, pages: pages, checks: ["\(prepared.count) pictures on \(plan.count) slides, \(shuffle ? "in random order" : "in order")", "Pictures verified by SHA-256 after saving", transitionXML.isEmpty ? "No transition" : "Transition on every slide"], limitations: limitations)
         try publish(staged, r); return r
     }
 }

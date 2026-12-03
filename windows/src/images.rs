@@ -218,6 +218,15 @@ impl SplitMix {
     }
 }
 
+/// Fisher–Yates with SplitMix64: the same order on macOS and Windows for the same seed.
+pub fn shuffled<T>(mut items: Vec<T>, seed: u64) -> Vec<T> {
+    let mut random = SplitMix(seed ^ 0x5348_5546_464C_4521);
+    for i in (1..items.len()).rev() {
+        items.swap(i, (random.next() % (i as u64 + 1)) as usize);
+    }
+    items
+}
+
 /// How many pictures go on each slide.
 pub fn groups(total: usize, layout: ImageLayout, seed: u64) -> Vec<usize> {
     let (mut out, mut left, mut random) = (vec![], total, SplitMix(seed));
@@ -241,7 +250,7 @@ fn format_seconds(v: f64) -> String {
     }
 }
 
-pub fn images_to_ppt(inputs: &[PathBuf], output: &Path, fixed: Option<(i64, i64)>, layout: ImageLayout, transition: &str, advance: Option<f64>, background: &str) -> Result<ToolReport> {
+pub fn images_to_ppt(inputs: &[PathBuf], output: &Path, fixed: Option<(i64, i64)>, layout: ImageLayout, transition: &str, advance: Option<f64>, background: &str, shuffle: bool) -> Result<ToolReport> {
     let files = image_files(inputs);
     if files.is_empty() {
         return fail("No images found. Add JPEG, PNG, GIF, HEIC, WebP, AVIF, TIFF or BMP files, or a folder that contains them.");
@@ -280,6 +289,9 @@ pub fn images_to_ppt(inputs: &[PathBuf], output: &Path, fixed: Option<(i64, i64)
         return fail("None of the images could be read.");
     }
     let seed = std::env::var("PPTSHOWTOOLS_RANDOM_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1));
+    if shuffle {
+        prepared = shuffled(prepared, seed);
+    }
     let plan = groups(prepared.len(), layout, seed);
     let root = TempDir::new("PPTShowTools-Tools")?;
     let staging = TempDir::new("PPTShowTools-Tools")?;
@@ -337,11 +349,11 @@ pub fn images_to_ppt(inputs: &[PathBuf], output: &Path, fixed: Option<(i64, i64)
     }
     let source = if inputs.len() == 1 { inputs[0].display().to_string() } else { format!("{} items", inputs.len()) };
     let report = ToolReport {
-        operation: format!("Images → PowerPoint ({}, transition: {}{})", layout.title().to_lowercase(), transition_title(transition).to_lowercase(), advance.map(|a| format!(", every {} s", format_seconds(a))).unwrap_or_default()),
+        operation: format!("Images → PowerPoint ({}, transition: {}{}{})", layout.title().to_lowercase(), transition_title(transition).to_lowercase(), advance.map(|a| format!(", every {} s", format_seconds(a))).unwrap_or_default(), if shuffle { ", random order" } else { "" }),
         source,
         output: output.display().to_string(),
         pages,
-        checks: vec![format!("{} pictures on {} slides, in order", prepared.len(), plan.len()), "Pictures verified by SHA-256 after saving".into(), if transition_element.is_empty() { "No transition".into() } else { "Transition on every slide".into() }],
+        checks: vec![format!("{} pictures on {} slides, {}", prepared.len(), plan.len(), if shuffle { "in random order" } else { "in order" }), "Pictures verified by SHA-256 after saving".into(), if transition_element.is_empty() { "No transition".into() } else { "Transition on every slide".into() }],
         limitations,
     };
     publish(&staged, &report)?;
