@@ -799,9 +799,12 @@ impl App {
                 if mac_button(ui, p, "Merge…", ButtonKind::Default, can).clicked() || enter {
                     self.merge(ctx, false);
                 }
-                let help = "Merges the presentations and has Microsoft PowerPoint open and save the result. Your keyboard and mouse are not used.";
-                if mac_button(ui, p, "Merge and save with PowerPoint…", ButtonKind::Normal, can).on_hover_text(help).clicked() {
-                    self.merge(ctx, true);
+                // There is no PowerPoint for Linux.
+                if !cfg!(target_os = "linux") {
+                    let help = "Merges the presentations and has Microsoft PowerPoint open and save the result. Your keyboard and mouse are not used.";
+                    if mac_button(ui, p, "Merge and save with PowerPoint…", ButtonKind::Normal, can).on_hover_text(help).clicked() {
+                        self.merge(ctx, true);
+                    }
                 }
             });
         });
