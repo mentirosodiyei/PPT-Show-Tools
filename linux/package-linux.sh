@@ -136,7 +136,8 @@ cat > "$RPM/SPECS/pptshowtools.spec" <<SPEC
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 %global __provides_exclude_from ^/opt/pptshowtools/.*\$
-%global __requires_exclude ^libpdfium\\.so.*\$
+%global __requires_exclude_from ^/opt/pptshowtools/(ffmpeg|libpdfium\\.so)\$
+%global __requires_exclude ^(libpdfium\\.so.*|libc\\.so\\.6\\(GLIBC_PRIVATE\\).*)\$
 Name: pptshowtools
 Version: $VERSION
 Release: 1

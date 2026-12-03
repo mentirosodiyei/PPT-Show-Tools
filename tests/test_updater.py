@@ -6,7 +6,7 @@ from pathlib import Path
 from test_guards import BIN
 
 ROOT = Path(__file__).resolve().parents[1]
-SWIFT = shutil.which('swift')
+SWIFT = shutil.which('swift') if sys.platform == 'darwin' else None
 LINUX = sys.platform.startswith('linux')
 WINDOWS_ENGINE = 'windows-target' in str(BIN) and not LINUX
 

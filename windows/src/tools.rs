@@ -118,7 +118,8 @@ pub fn pdf_to_ppt(input: &Path, output: &Path, fixed: Option<(i64, i64)>) -> Res
         let png = document.render_png(i, 2560)?;
         hashes.push(checksum(&png));
         deck.add_image(&png, size)?;
-        pages.push(ToolPage { source_page: i + 1, font_size: None, empty: false, warnings: vec![] });
+        let warnings = if document.has_annotations(i) { vec!["This page has annotations or form fields. The image shows only the base content; review it before using the result.".to_string()] } else { vec![] };
+        pages.push(ToolPage { source_page: i + 1, font_size: None, empty: false, warnings });
     }
     deck.finish(&staged)?;
     let check = TempDir::new("PPTShowTools-Tools")?;

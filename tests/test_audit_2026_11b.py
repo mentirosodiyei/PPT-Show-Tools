@@ -201,7 +201,7 @@ class LexicalTargets(Work):
         edit(deck, change)
         r = run('--extract-media', '--kinds', 'images', out, deck)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(len(list(next(out.iterdir()).iterdir())), 1)
+        self.assertEqual(len(list(next(p for p in out.iterdir() if p.is_dir()).iterdir())), 1)
 
 # 7. A blurred copy that cannot be made leaves no file behind and the resize still works.
 class FailedBackdrop(Work):
@@ -242,7 +242,7 @@ class ResizeTwice(Work):
         self.assertEqual(slide.count(f'name="{BACKDROP}"'), 1)
         out = self.d / 'media'; out.mkdir()
         self.assertEqual(run('--extract-media', out, wide).returncode, 0)
-        files = sorted(p.name for p in next(out.iterdir()).iterdir())
+        files = sorted(p.name for p in next(p for p in out.iterdir() if p.is_dir()).iterdir())
         self.assertEqual(len(files), 1, files)
         self.assertTrue(files[0].endswith('.mp4'))
 

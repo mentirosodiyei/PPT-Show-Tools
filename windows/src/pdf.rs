@@ -32,6 +32,10 @@ mod imp {
         pub fn page_count(&self) -> usize {
             self.doc.PageCount().unwrap_or(0) as usize
         }
+        /// Windows.Data.Pdf does not list annotations.
+        pub fn has_annotations(&self, _: usize) -> bool {
+            false
+        }
         /// Page size in points, after rotation.
         pub fn page_size(&self, index: usize) -> Result<(f64, f64)> {
             let page = self.doc.GetPage(index as u32).or_else(|_| fail(format!("Cannot read PDF page {}.", index + 1)))?;
@@ -113,6 +117,9 @@ mod imp {
         fn page(&self, index: usize) -> Result<PdfPage<'static>> {
             self.doc.pages().get(index as PdfPageIndex).or_else(|_| fail(format!("Cannot read PDF page {}.", index + 1)))
         }
+        pub fn has_annotations(&self, index: usize) -> bool {
+            self.page(index).is_ok_and(|p| !p.annotations().is_empty())
+        }
         /// Page size in points, after rotation.
         pub fn page_size(&self, index: usize) -> Result<(f64, f64)> {
             let page = self.page(index)?;
@@ -124,7 +131,7 @@ mod imp {
             let scale = long_side as f64 / w.max(h);
             let (pw, ph) = (((w * scale).round() as i32).max(1), ((h * scale).round() as i32).max(1));
             let page = self.page(index)?;
-            let config = PdfRenderConfig::new().set_target_size(pw, ph).set_clear_color(PdfColor::WHITE).render_form_data(true);
+            let config = PdfRenderConfig::new().set_target_size(pw, ph).set_clear_color(PdfColor::WHITE).render_form_data(false).render_annotations(false);
             let image = page.render_with_config(&config).and_then(|b| b.as_image()).or_else(|_| fail(err()))?;
             let mut data = std::io::Cursor::new(vec![]);
             image.to_rgb8().write_to(&mut data, image::ImageFormat::Png).or_else(|_| fail(err()))?;
@@ -143,6 +150,9 @@ impl PdfDoc {
     }
     pub fn page_size(&self, i: usize) -> Result<(f64, f64)> {
         self.0.page_size(i)
+    }
+    pub fn has_annotations(&self, i: usize) -> bool {
+        self.0.has_annotations(i)
     }
     pub fn render_png(&self, i: usize, long_side: u32) -> Result<Vec<u8>> {
         self.0.render_png(i, long_side)

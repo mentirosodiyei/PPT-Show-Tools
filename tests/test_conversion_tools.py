@@ -1,5 +1,27 @@
-import json, subprocess, tempfile, unittest, zipfile, hashlib, sys
+import json, shutil, subprocess, tempfile, unittest, zipfile, hashlib, sys, zlib
 from pathlib import Path
+
+def png_pixel(data, x, y):
+    """(red, green, blue) of one pixel of an 8-bit RGB or RGBA PNG (no sips on Linux)."""
+    import struct
+    pos, idat, width = 8, b'', 0
+    while pos < len(data):
+        length, kind = struct.unpack('>I4s', data[pos:pos + 8]); body = data[pos + 8:pos + 8 + length]; pos += 12 + length
+        if kind == b'IHDR': width, _, depth, colour = struct.unpack('>IIBB', body[:10]); assert depth == 8 and colour in (2, 6)
+        elif kind == b'IDAT': idat += body
+    channels = 3 if colour == 2 else 4; stride = width * channels; raw = zlib.decompress(idat); prev = bytearray(stride)
+    for row in range(y + 1):
+        line = raw[row * (stride + 1):(row + 1) * (stride + 1)]; f, cur = line[0], bytearray(line[1:])
+        for i in range(stride):
+            a = cur[i - channels] if i >= channels else 0; b = prev[i]; c = prev[i - channels] if i >= channels else 0
+            if f == 1: cur[i] = (cur[i] + a) & 255
+            elif f == 2: cur[i] = (cur[i] + b) & 255
+            elif f == 3: cur[i] = (cur[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c; pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                cur[i] = (cur[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        prev = cur
+    return tuple(prev[x * channels:x * channels + 3])
 import xml.etree.ElementTree as E
 from test_guards import fixture, BIN
 P='http://schemas.openxmlformats.org/presentationml/2006/main';R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';A='http://schemas.openxmlformats.org/drawingml/2006/main';K='http://schemas.openxmlformats.org/package/2006/relationships'
@@ -78,12 +100,15 @@ class ConversionToolsTests(unittest.TestCase):
     self.assertEqual(dims,[(2560,1440),(1440,2560),(1440,2560)])
     # Verify actual rendering placement, not just image dimensions and slide count.
     for number,x,y,color in [(1,150,150,(255,0,0)),(3,150,2410,(0,0,255))]:
-     png,bmp=Path(d)/'page.png',Path(d)/'page.bmp';png.write_bytes(z.read(f'ppt/media/page{number}.png'))
-     subprocess.run(['sips','-s','format','bmp',str(png),'--out',str(bmp)],check=True,capture_output=True)
-     data=bmp.read_bytes();offset=struct.unpack_from('<I',data,10)[0];width,height=struct.unpack_from('<ii',data,18);bits=struct.unpack_from('<H',data,28)[0]
-     self.assertIn(bits,[24,32]);stride=((width*bits+31)//32)*4
-     row=y if height>0 else abs(height)-1-y;index=offset+row*stride+x*(bits//8)
-     blue,green,red=data[index:index+3]
+     if shutil.which('sips'):
+      png,bmp=Path(d)/'page.png',Path(d)/'page.bmp';png.write_bytes(z.read(f'ppt/media/page{number}.png'))
+      subprocess.run(['sips','-s','format','bmp',str(png),'--out',str(bmp)],check=True,capture_output=True)
+      data=bmp.read_bytes();offset=struct.unpack_from('<I',data,10)[0];width,height=struct.unpack_from('<ii',data,18);bits=struct.unpack_from('<H',data,28)[0]
+      self.assertIn(bits,[24,32]);stride=((width*bits+31)//32)*4
+      row=y if height>0 else abs(height)-1-y;index=offset+row*stride+x*(bits//8)
+      blue,green,red=data[index:index+3]
+     else:
+      red,green,blue=png_pixel(z.read(f'ppt/media/page{number}.png'),x,y)
      self.assertTrue(all(abs(a-b)<12 for a,b in zip((red,green,blue),color)),(number,red,green,blue))
 
    self.assertEqual(a.read_bytes(),pdf)
