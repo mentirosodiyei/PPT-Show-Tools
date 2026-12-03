@@ -2,14 +2,15 @@ import json, shutil, subprocess, tempfile, unittest, zipfile, hashlib, sys, zlib
 from pathlib import Path
 
 def png_pixel(data, x, y):
-    """(red, green, blue) of one pixel of an 8-bit RGB or RGBA PNG (no sips on Linux)."""
+    """(red, green, blue) of one pixel of an 8-bit RGB or RGBA PNG (no sips on
+    Linux); y counts from the bottom, as in the BMP check."""
     import struct
     pos, idat, width = 8, b'', 0
     while pos < len(data):
         length, kind = struct.unpack('>I4s', data[pos:pos + 8]); body = data[pos + 8:pos + 8 + length]; pos += 12 + length
-        if kind == b'IHDR': width, _, depth, colour = struct.unpack('>IIBB', body[:10]); assert depth == 8 and colour in (2, 6)
+        if kind == b'IHDR': width, height, depth, colour = struct.unpack('>IIBB', body[:10]); assert depth == 8 and colour in (2, 6)
         elif kind == b'IDAT': idat += body
-    channels = 3 if colour == 2 else 4; stride = width * channels; raw = zlib.decompress(idat); prev = bytearray(stride)
+    y = height - 1 - y; channels = 3 if colour == 2 else 4; stride = width * channels; raw = zlib.decompress(idat); prev = bytearray(stride)
     for row in range(y + 1):
         line = raw[row * (stride + 1):(row + 1) * (stride + 1)]; f, cur = line[0], bytearray(line[1:])
         for i in range(stride):
