@@ -79,7 +79,7 @@ pub fn ffmpeg() -> Option<PathBuf> {
 
 fn find_ffmpeg() -> Option<PathBuf> {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let exe_dir = crate::updater::app_path().parent().map(Path::to_path_buf);
     if let (Some(dir), Some(expected)) = (&exe_dir, BUNDLED_FFMPEG_SHA256) {
         let bundled = dir.join(name);
         if bundled.is_file() && crate::package::checksum_file(&bundled).is_ok_and(|h| h.eq_ignore_ascii_case(expected)) {
@@ -102,7 +102,7 @@ fn find_ffmpeg() -> Option<PathBuf> {
         dirs.extend(env("ProgramFiles").map(|d| d.join("ffmpeg").join("bin")));
         dirs.extend(env("USERPROFILE").map(|d| d.join("scoop").join("shims")));
     } else {
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
     }
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
 }

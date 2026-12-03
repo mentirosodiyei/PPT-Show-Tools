@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PPT Show Tools
+GenericName=Presentation tools
+Comment=Merge presentations, PDF to PowerPoint, resize slides, extract notes, images to PowerPoint and extract media
+Exec=pptshowtools
+Icon=pptshowtools
+Terminal=false
+Categories=Office;Presentation;
+Keywords=PowerPoint;PPTX;PDF;slides;merge;
+StartupWMClass=PPT Show Tools

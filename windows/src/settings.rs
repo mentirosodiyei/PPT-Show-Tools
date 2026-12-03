@@ -99,7 +99,7 @@ impl Settings {
         }
     }
     fn path() -> Option<PathBuf> {
-        let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME").filter(|d| PathBuf::from(d).is_absolute())).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
         Some(base.join("PPT Show Tools").join("settings.json"))
     }
     pub fn load() -> Settings {

@@ -128,13 +128,58 @@ pub fn latest() -> Result<Option<Release>> {
     Ok(best)
 }
 
-/// Installed copies update with the installer; the portable one with its zip.
+/// This program's own path, read once at start-up: after a package update
+/// replaces the file, Linux reports the running one as deleted.
+pub fn app_path() -> &'static Path {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap_or_default();
+        std::fs::canonicalize(&exe).unwrap_or(exe)
+    })
+}
+
+/// How this copy was installed; it decides which file an update downloads.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    WindowsInstaller,
+    WindowsPortable,
+    /// Linux: .deb or .rpm package (the marker next to the program says which), AppImage, or the portable .tar.gz.
+    Deb,
+    Rpm,
+    AppImage,
+    LinuxPortable,
+}
+
+pub fn kind() -> Kind {
+    // The engine compiled on a Mac stands in for the Windows one in the test suite.
+    if cfg!(any(windows, target_os = "macos")) {
+        return if crate::reports::installed() { Kind::WindowsInstaller } else { Kind::WindowsPortable };
+    }
+    if let Ok(k) = std::env::var("PPTSHOWTOOLS_INSTALL_KIND") {
+        if test_server().is_some() {
+            return match k.as_str() { "deb" => Kind::Deb, "rpm" => Kind::Rpm, "appimage" => Kind::AppImage, _ => Kind::LinuxPortable };
+        }
+    }
+    let marker = app_path().parent().map(|d| d.join(crate::reports::INSTALLED_MARKER));
+    match marker.and_then(|m| std::fs::read_to_string(m).ok()).as_deref().map(str::trim) {
+        Some("deb") => Kind::Deb,
+        Some("rpm") => Kind::Rpm,
+        Some("appimage") if std::env::var_os("APPIMAGE").is_some() => Kind::AppImage,
+        _ => Kind::LinuxPortable,
+    }
+}
+
+/// Linux files are named by processor: x86_64 or aarch64 (amd64 or arm64 for .deb).
 pub fn asset_name(release: &Release) -> String {
     let v = release.version_text();
-    if crate::reports::installed() {
-        format!("PPTShowTools-Setup-{v}.exe")
-    } else {
-        format!("PPTShowTools-{v}-Windows-portable.zip")
+    let arch = std::env::consts::ARCH;
+    match kind() {
+        Kind::WindowsInstaller => format!("PPTShowTools-Setup-{v}.exe"),
+        Kind::WindowsPortable => format!("PPTShowTools-{v}-Windows-portable.zip"),
+        Kind::Deb => format!("pptshowtools_{v}_{}.deb", if arch == "aarch64" { "arm64" } else { "amd64" }),
+        Kind::Rpm => format!("pptshowtools-{v}-1.{arch}.rpm"),
+        Kind::AppImage => format!("PPTShowTools-{v}-{arch}.AppImage"),
+        Kind::LinuxPortable => format!("PPTShowTools-{v}-Linux-{arch}.tar.gz"),
     }
 }
 
@@ -219,7 +264,87 @@ pub fn install_portable(zip_path: &Path, folder: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Files of the portable Linux copy.
+#[cfg(not(windows))]
+pub const LINUX_FILES: [&str; 6] = ["PPTShowTools", "ffmpeg", "libpdfium.so", "FFMPEG-LICENSE.txt", "FFMPEG-NOTICE.txt", "PDFIUM-LICENSE.txt"];
+
+/// Linux: installs the checked download and returns the program to start.
+/// Packages are installed with the system's own tool, after the user
+/// authorises it (pkexec); an AppImage replaces itself; the portable copy
+/// replaces its files.
+#[cfg(not(windows))]
+pub fn install_linux(file: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let system = |names: &[&str]| names.iter().map(PathBuf::from).find(|p| p.is_file());
+    match kind() {
+        Kind::Deb | Kind::Rpm => {
+            let pkexec = system(&["/usr/bin/pkexec", "/bin/pkexec"]).ok_or_else(|| crate::Error::Fail("pkexec is not available to install the package.".into()))?;
+            let (tool, args): (Option<PathBuf>, &[&str]) = if kind() == Kind::Deb { (system(&["/usr/bin/dpkg", "/bin/dpkg"]), &["-i"]) } else { (system(&["/usr/bin/rpm", "/bin/rpm"]), &["-U"]) };
+            let tool = tool.ok_or_else(|| crate::Error::Fail("The package tool is not available.".into()))?;
+            let status = std::process::Command::new(pkexec).arg(tool).args(args).arg(file).status().or_else(|e| fail(format!("Cannot start the installation: {e}")))?;
+            if !status.success() {
+                return fail("The package was not installed (authorisation cancelled or refused).");
+            }
+            Ok(app_path().to_path_buf())
+        }
+        Kind::AppImage => {
+            let target = PathBuf::from(std::env::var_os("APPIMAGE").ok_or_else(|| crate::Error::Fail("The AppImage's location is unknown.".into()))?);
+            let new = with_name(&target, ".new");
+            std::fs::copy(file, &new).or_else(|e| fail(format!("Cannot write next to {}: {e}", target.display())))?;
+            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).or_else(|e| fail(e.to_string()))?;
+            std::fs::rename(&new, &target).or_else(|e| fail(format!("Cannot replace {}: {e}", target.display())))?;
+            Ok(target)
+        }
+        _ => {
+            let folder = app_path().parent().ok_or_else(|| crate::Error::Fail("No app folder.".into()))?.to_path_buf();
+            install_portable_tar(file, &folder)?;
+            Ok(folder.join("PPTShowTools"))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn with_name(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Portable Linux copy: the files of the new .tar.gz replace those in `folder`
+/// (only regular files with the expected names are taken).
+#[cfg(not(windows))]
+pub fn install_portable_tar(archive: &Path, folder: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tar = ["/usr/bin/tar", "/bin/tar"].iter().map(PathBuf::from).find(|p| p.is_file()).ok_or_else(|| crate::Error::Fail("tar is not available.".into()))?;
+    let stage = std::env::temp_dir().join(format!("PPTShowTools-Update-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&stage).or_else(|e| fail(e.to_string()))?;
+    let result = (|| {
+        let ok = std::process::Command::new(tar).arg("-xzf").arg(archive).arg("-C").arg(&stage).arg("--no-same-owner").status().map(|s| s.success()).unwrap_or(false);
+        if !ok {
+            return fail("The update is not a valid .tar.gz file.");
+        }
+        let from = stage.join("PPT Show Tools");
+        let staged: Vec<&str> = LINUX_FILES.iter().copied().filter(|n| std::fs::symlink_metadata(from.join(n)).is_ok_and(|m| m.is_file())).collect();
+        if !staged.contains(&"PPTShowTools") {
+            return fail("The update does not contain PPTShowTools.");
+        }
+        for name in &staged {
+            let new = folder.join(format!("{name}.new"));
+            std::fs::copy(from.join(name), &new).or_else(|e| fail(format!("Cannot write in {}: {e}", folder.display())))?;
+            let mode = if name.ends_with(".txt") { 0o644 } else { 0o755 };
+            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(mode)).or_else(|e| fail(e.to_string()))?;
+        }
+        for name in &staged {
+            std::fs::rename(folder.join(format!("{name}.new")), folder.join(name)).or_else(|e| fail(format!("Cannot replace {name}: {e}")))?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&stage);
+    result
+}
+
 /// Installed copy: the installer runs silently and opens the new version.
+#[cfg(windows)]
 pub fn start_installer(setup: &Path) -> Result<()> {
     let mut command = std::process::Command::new(setup);
     command.arg("/S");
@@ -229,7 +354,7 @@ pub fn start_installer(setup: &Path) -> Result<()> {
 
 /// Removes the copies left by an update, once the new version runs.
 pub fn clean_up() {
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = app_path().parent() {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().ends_with(".old") {
                 let _ = std::fs::remove_file(entry.path());

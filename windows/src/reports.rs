@@ -28,7 +28,7 @@ pub fn installed() -> bool {
     if std::env::var_os("PPTSHOWTOOLS_LOG_DIR").is_some_and(|d| !d.is_empty()) {
         return true;
     }
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join(INSTALLED_MARKER).is_file())).unwrap_or(false)
+    crate::updater::app_path().parent().is_some_and(|d| d.join(INSTALLED_MARKER).is_file())
 }
 
 fn folder() -> Option<PathBuf> {
@@ -38,7 +38,7 @@ fn folder() -> Option<PathBuf> {
     if !installed() {
         return None;
     }
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("XDG_CACHE_HOME").filter(|d| PathBuf::from(d).is_absolute())).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
     Some(base.join("PPT Show Tools").join("Logs"))
 }
 

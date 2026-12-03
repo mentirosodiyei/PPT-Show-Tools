@@ -1,5 +1,6 @@
-//! PDF pages rendered to PNG with the PDF renderer built into Windows
-//! (Windows.Data.Pdf). Rotation and crop box are applied by Windows.
+//! PDF pages rendered to PNG: on Windows with the renderer built into Windows
+//! (Windows.Data.Pdf), on Linux with PDFium. Rotation and crop box are applied
+//! by the renderer.
 use crate::Result;
 use std::path::Path;
 
@@ -61,23 +62,73 @@ mod imp {
     }
 }
 
+/// Linux (and developer builds on macOS): PDFium, the renderer in Chrome. The
+/// copy shipped next to the app is used only if it is exactly the file the app
+/// was built with; otherwise the system's libpdfium. Rotation and crop box are
+/// applied by PDFium.
 #[cfg(not(windows))]
 mod imp {
     use crate::{fail, Result};
-    use std::path::Path;
-    pub struct PdfDoc;
+    use pdfium_render::prelude::*;
+    use std::path::{Path, PathBuf};
+
+    const BUNDLED_PDFIUM_SHA256: Option<&str> = option_env!("PPTSHOWTOOLS_BUNDLED_PDFIUM_SHA256");
+
+    fn library() -> Option<PathBuf> {
+        if let Some(p) = std::env::var_os("PPTSHOWTOOLS_PDFIUM").map(PathBuf::from) {
+            return p.is_file().then_some(p);
+        }
+        let dir = crate::updater::app_path().parent()?.to_path_buf();
+        let bundled = Pdfium::pdfium_platform_library_name_at_path(&dir);
+        let expected = BUNDLED_PDFIUM_SHA256?;
+        (bundled.is_file() && crate::package::checksum_file(&bundled).is_ok_and(|h| h.eq_ignore_ascii_case(expected))).then_some(bundled)
+    }
+
+    fn pdfium() -> Result<&'static Pdfium> {
+        static PDFIUM: std::sync::OnceLock<std::result::Result<Pdfium, String>> = std::sync::OnceLock::new();
+        let loaded = PDFIUM.get_or_init(|| {
+            let bindings = match library() {
+                Some(path) => Pdfium::bind_to_library(path),
+                None => Pdfium::bind_to_system_library(),
+            };
+            bindings.map(Pdfium::new).map_err(|_| "The PDF renderer (PDFium) is missing. Reinstall PPT Show Tools.".to_string())
+        });
+        match loaded {
+            Ok(p) => Ok(p),
+            Err(e) => fail(e.clone()),
+        }
+    }
+
+    pub struct PdfDoc {
+        doc: PdfDocument<'static>,
+    }
     impl PdfDoc {
-        pub fn open(_: &Path) -> Result<PdfDoc> {
-            fail("This build converts PDFs with the Windows renderer. On a Mac, use PPT Show Tools for macOS.")
+        pub fn open(path: &Path) -> Result<PdfDoc> {
+            let doc = pdfium()?.load_pdf_from_file(path, None).or_else(|_| fail("The PDF cannot be read, is locked or has no pages."))?;
+            Ok(PdfDoc { doc })
         }
         pub fn page_count(&self) -> usize {
-            0
+            self.doc.pages().len() as usize
         }
-        pub fn page_size(&self, _: usize) -> Result<(f64, f64)> {
-            fail("Not available")
+        fn page(&self, index: usize) -> Result<PdfPage<'static>> {
+            self.doc.pages().get(index as PdfPageIndex).or_else(|_| fail(format!("Cannot read PDF page {}.", index + 1)))
         }
-        pub fn render_png(&self, _: usize, _: u32) -> Result<Vec<u8>> {
-            fail("Not available")
+        /// Page size in points, after rotation.
+        pub fn page_size(&self, index: usize) -> Result<(f64, f64)> {
+            let page = self.page(index)?;
+            Ok((page.width().value as f64, page.height().value as f64))
+        }
+        pub fn render_png(&self, index: usize, long_side: u32) -> Result<Vec<u8>> {
+            let err = || format!("Cannot render the image of page {}.", index + 1);
+            let (w, h) = self.page_size(index)?;
+            let scale = long_side as f64 / w.max(h);
+            let (pw, ph) = (((w * scale).round() as i32).max(1), ((h * scale).round() as i32).max(1));
+            let page = self.page(index)?;
+            let config = PdfRenderConfig::new().set_target_size(pw, ph).set_clear_color(PdfColor::WHITE).render_form_data(true);
+            let image = page.render_with_config(&config).and_then(|b| b.as_image()).or_else(|_| fail(err()))?;
+            let mut data = std::io::Cursor::new(vec![]);
+            image.to_rgb8().write_to(&mut data, image::ImageFormat::Png).or_else(|_| fail(err()))?;
+            Ok(data.into_inner())
         }
     }
 }

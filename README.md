@@ -1,6 +1,6 @@
 # PPT Show Tools
 
-PPT Show Tools is a desktop app for macOS and Windows that works on PowerPoint files without opening PowerPoint. Every operation creates a new file, never changes the original, and checks the result against the source before reporting success.
+PPT Show Tools is a desktop app for macOS, Windows and Linux that works on PowerPoint files without opening PowerPoint. Every operation creates a new file, never changes the original, and checks the result against the source before reporting success.
 
 Author: David Redondo García & Claude.
 
@@ -13,9 +13,14 @@ Get the latest version from **[Releases](https://github.com/mentirosodiyei/PPT-S
 | Mac with Apple Silicon (M1 and later), macOS 14 or later | `PPTShowTools-<version>-AppleSilicon.dmg` |
 | Mac with Intel, macOS 14 to 26 | `PPTShowTools-<version>-Intel.dmg` |
 | Windows 10/11, 64-bit | `PPTShowTools-Setup-<version>.exe` (installer) or `…-Windows-portable.zip` (no installation) |
+| Debian, Ubuntu, Linux Mint, Pop!_OS, elementary OS… | `pptshowtools_<version>_amd64.deb` (`_arm64.deb` on ARM) |
+| Fedora, RHEL 9 / Rocky / Alma, openSUSE… | `pptshowtools-<version>-1.x86_64.rpm` (`.aarch64.rpm` on ARM) |
+| Any Linux (Arch, Manjaro, others), no installation | `PPTShowTools-<version>-x86_64.AppImage` (`-aarch64` on ARM) or `…-Linux-x86_64.tar.gz` (portable folder) |
 
 - **macOS:** open the DMG and drag PPT Show Tools to Applications. The app is not notarised, so the first time macOS says it cannot be opened: click **Done**, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to PPT Show Tools. This is needed only once.
 - **Windows:** the installer is not signed. If SmartScreen warns, click **More info → Run anyway**. It installs for your user only and needs no administrator rights.
+
+- **Linux:** install the package with your software centre, or with `sudo apt install ./pptshowtools_<version>_amd64.deb` / `sudo dnf install ./pptshowtools-<version>-1.x86_64.rpm`; it appears among your applications and as `pptshowtools` on the command line. For the AppImage, make it executable (`chmod +x PPTShowTools-*.AppImage`, or Properties → Allow executing) and open it. Needs glibc 2.31 or later (2020 onwards) and GTK 3, which desktop distributions include.
 
 Not sure which Mac you have? Apple menu → About This Mac: "Chip: Apple M…" is Apple Silicon, "Processor: Intel" is Intel.
 
@@ -71,6 +76,7 @@ The app checks GitHub for a newer version a few seconds after it starts and then
   - On macOS it replaces itself in its folder (usually Applications).
   - The installed Windows app runs the new installer silently.
   - The portable Windows app replaces its files in its own folder.
+  - On Linux, the .deb or .rpm is installed with the system's package tool after you authorise it (your password, through pkexec); the AppImage replaces its own file; the portable folder replaces its files.
 - **Not now:** the app asks again at the next check.
 - **Skip this version:** the app doesn't ask about this version again.
 
@@ -94,6 +100,8 @@ Nothing is written next to the files you convert. Reports and error logs go to a
 | macOS | `~/Library/Logs/PPT Show Tools` |
 | Windows, installed | `%LOCALAPPDATA%\PPT Show Tools\Logs` (removed by the uninstaller) |
 | Windows, portable zip | None: it writes no reports, logs or settings file |
+| Linux, .deb, .rpm or AppImage | `~/.cache/PPT Show Tools/Logs` (settings in `~/.config/PPT Show Tools/settings.json`) |
+| Linux, portable .tar.gz | None: it writes no reports, logs or settings file |
 
 **Open report** in the app opens the report of the last conversion. Each report holds slide order and count, text, animation and timing trees, transitions, notes, SHA-256 of media/fonts/embedded objects, content types, unique IDs and internal relationships. Packages are treated as untrusted input: ZIP paths, symbolic links, duplicate entries and oversized archives are refused.
 
@@ -121,13 +129,16 @@ windows/build-windows.sh   # → dist/windows/PPTShowTools-Setup-<version>.exe a
 # and checks it against the checksum published with that release.
 ```
 
+**Linux** (the same Rust app, built by GitHub Actions: [.github/workflows/linux.yml](.github/workflows/linux.yml)): every push builds the .deb, .rpm, AppImage and portable .tar.gz for x86_64 and aarch64 in Debian 11 (`linux/package-linux.sh`), runs the test suite against them, installs each package on Debian, Ubuntu, Fedora, Rocky Linux, openSUSE and Arch Linux and uses it, and takes screenshots of the window. Linux uses PDFium to draw PDF pages and the LGPL FFmpeg build for video backgrounds; both ship with the app and are accepted only if they are exactly the files it was built with. The window uses OpenGL on X11 or Wayland, and GTK file dialogs.
+
 Build caches live in `~/Library/Caches/PPTShowTools-*`, outside synced folders.
 
 **Publishing a release** (the updater only installs signed releases):
 
 ```sh
 ./build.sh && windows/build-windows.sh
-tools/make-release.sh                      # → dist/release-<version>/: both DMGs, both Windows files, SHA256SUMS.txt and SHA256SUMS.txt.sig
+gh run download <run-id> -p 'linux-*' -D dist/linux-run   # the "Linux" Actions run of the release commit
+tools/make-release.sh                      # → dist/release-<version>/: both DMGs, both Windows files, the 8 Linux files, SHA256SUMS.txt and SHA256SUMS.txt.sig
 gh release create v<version> dist/release-<version>/*
 ```
 
@@ -157,8 +168,8 @@ PPTShowTools --images-to-ppt [--size WxH] [--layout one|four|random] [--transiti
 cd tests && python3 -m unittest test_guards test_conversion_tools test_scaler_fit test_office_text test_native_checkpoint test_work_kit_audit test_hardening test_slide_size test_audit_fixes test_adaptive_resize test_reports test_security test_video_resize test_images test_media test_updater test_audit_2026_11b test_images_shuffle
 ```
 
-`PPTSHOWTOOLS_BIN=<path>` runs the same suite against another build, such as the Windows engine compiled for macOS. On macOS all 51 tests pass. The Windows engine passes all except the two PDF tests, which need the Windows PDF renderer. `cargo test` in `windows/` runs the Rust unit tests.
+`PPTSHOWTOOLS_BIN=<path>` runs the same suite against another build, such as the Windows engine compiled for macOS. On macOS all 51 tests pass. The Windows engine passes all except the two PDF tests, which need the Windows PDF renderer. On Linux the whole suite runs in GitHub Actions against the packaged app. `cargo test` in `windows/` runs the Rust unit tests.
 
 ## Status
 
-Both apps have been tried on real Macs and PCs. Still to be checked on Windows: the Windows-only security changes, the blurred video copies (FFmpeg's Windows encoder) and HEIC/AVIF pictures. Still to be checked in PowerPoint: resized backgrounds and the playback of video backgrounds. The apps are not signed or notarised, so macOS and Windows show a warning the first time.
+Both apps have been tried on real Macs and PCs. Still to be checked on Windows: the Windows-only security changes, the blurred video copies (FFmpeg's Windows encoder) and HEIC/AVIF pictures. Still to be checked in PowerPoint: resized backgrounds and the playback of video backgrounds. The Linux version is built and checked automatically on GitHub Actions (tests, installation on six distributions, screenshots) but has not yet been tried on a real Linux desktop. The apps are not signed or notarised, so macOS and Windows show a warning the first time.

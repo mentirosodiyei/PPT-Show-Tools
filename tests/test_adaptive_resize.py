@@ -1,6 +1,6 @@
 """Adaptive resizing: the layout follows the new size without stretching anything
 and without leaving empty bands (Merge, Resize slides and PDF to PowerPoint)."""
-import base64, subprocess, tempfile, unittest, zipfile
+import base64, os, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
 import xml.etree.ElementTree as E
 from test_guards import BIN
@@ -210,8 +210,9 @@ class PdfSize(unittest.TestCase):
             xref = len(pdf); pdf += f'xref\n0 {len(objects)+1}\n0000000000 65535 f \n'.encode() + b''.join(f'{x:010} 00000 n \n'.encode() for x in offsets)
             pdf += f'trailer << /Size {len(objects)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF'.encode(); a.write_bytes(pdf)
             r = run('--pdf-to-ppt', '--size', '1920x1080', o, a)
-            if 'Windows renderer' in r.stderr:
-                self.skipTest('PDF rendering needs the Windows renderer in this build')
+            # A build without a PDF renderer (the engine compiled on a Mac) skips; Linux CI requires PDFium.
+            if ('Windows renderer' in r.stderr or 'PDFium) is missing' in r.stderr) and not os.environ.get('PPTSHOWTOOLS_REQUIRE_PDF'):
+                self.skipTest('This build has no PDF renderer')
             self.assertEqual(r.returncode, 0, r.stderr)
             with zipfile.ZipFile(o) as z:
                 size = E.fromstring(z.read('ppt/presentation.xml')).find('p:sldSz', NS)

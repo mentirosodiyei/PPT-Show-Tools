@@ -580,6 +580,10 @@ impl App {
             },
             Msg::UpdateReady(result) => {
                 let page = self.pending_update.as_ref().map(|r| r.page.clone()).unwrap_or_default();
+                #[cfg(not(windows))]
+                // Linux: installed in the download thread; start the new version.
+                let outcome = result.and_then(|program| std::process::Command::new(program).spawn().map(|_| ()).map_err(|e| e.to_string()));
+                #[cfg(windows)]
                 let outcome = result.and_then(|file| {
                     if crate::reports::installed() {
                         // The installer replaces this copy and opens the new version.
@@ -1045,10 +1049,17 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let progress_tx = tx.clone();
+            #[cfg(not(windows))]
+            let progress_tx_install = tx.clone();
             let progress_ctx = ctx.clone();
             let result = crate::updater::download(&release, &move |m| {
                 let _ = progress_tx.send(Msg::Progress(m));
                 progress_ctx.request_repaint();
+            });
+            #[cfg(not(windows))]
+            let result = result.and_then(|file| {
+                let _ = progress_tx_install.send(Msg::Progress("Installing the update…".into()));
+                crate::updater::install_linux(&file)
             });
             let _ = tx.send(Msg::UpdateReady(result.map_err(|e| e.to_string())));
             ctx.request_repaint();
@@ -1404,6 +1415,16 @@ fn open_url(url: &str) {
     {
         let _ = std::process::Command::new("open").arg(url).spawn();
     }
+    #[cfg(target_os = "linux")]
+    xdg_open(std::ffi::OsStr::new(url));
+}
+
+/// Linux: the desktop's default application, started by full path.
+#[cfg(target_os = "linux")]
+fn xdg_open(target: &std::ffi::OsStr) {
+    if let Some(tool) = ["/usr/bin/xdg-open", "/bin/xdg-open", "/usr/local/bin/xdg-open"].iter().map(Path::new).find(|p| p.is_file()) {
+        let _ = std::process::Command::new(tool).arg(target).spawn();
+    }
 }
 
 fn open(path: &Path) {
@@ -1415,6 +1436,8 @@ fn open(path: &Path) {
     {
         let _ = std::process::Command::new("open").arg(path).spawn();
     }
+    #[cfg(target_os = "linux")]
+    xdg_open(path.as_os_str());
 }
 fn reveal(path: &Path) {
     #[cfg(windows)]
@@ -1426,15 +1449,42 @@ fn reveal(path: &Path) {
     {
         let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
     }
+    // Linux: the file manager selects the file (FileManager1, supported by
+    // Nautilus, Dolphin, Nemo, Caja and Thunar); otherwise its folder opens.
+    #[cfg(target_os = "linux")]
+    {
+        let uri = format!("file://{}", path.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>());
+        let shown = ["/usr/bin/dbus-send", "/bin/dbus-send"].iter().map(Path::new).find(|p| p.is_file()).is_some_and(|tool| {
+            std::process::Command::new(tool)
+                .args(["--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"])
+                .arg(format!("array:string:{uri}"))
+                .arg("string:")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        });
+        if !shown {
+            if let Some(folder) = path.parent() {
+                xdg_open(folder.as_os_str());
+            }
+        }
+    }
 }
 
-/// Segoe UI on Windows (closest to San Francisco), in regular, semibold and bold.
+/// Segoe UI on Windows (closest to San Francisco), in regular, semibold and
+/// bold; on Linux the usual system sans-serif (Noto Sans, Liberation Sans,
+/// DejaVu Sans), wherever the distribution keeps it.
 fn fonts(ctx: &egui::Context) {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let sets: [(&str, [String; 2]); 3] = [
-        ("regular", [format!("{windir}\\Fonts\\segoeui.ttf"), "/System/Library/Fonts/Supplemental/Arial.ttf".into()]),
-        ("semibold", [format!("{windir}\\Fonts\\seguisb.ttf"), "/System/Library/Fonts/Supplemental/Arial Bold.ttf".into()]),
-        ("bold", [format!("{windir}\\Fonts\\segoeuib.ttf"), "/System/Library/Fonts/Supplemental/Arial Bold.ttf".into()]),
+    let linux = |files: &[&str]| -> Vec<String> {
+        let dirs = ["/usr/share/fonts/truetype/noto", "/usr/share/fonts/noto", "/usr/share/fonts/google-noto", "/usr/share/fonts/google-noto-vf", "/usr/share/fonts/truetype/liberation", "/usr/share/fonts/liberation-sans", "/usr/share/fonts/liberation", "/usr/share/fonts/TTF", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu", "/usr/share/fonts/dejavu-sans-fonts"];
+        files.iter().flat_map(|f| dirs.iter().map(move |d| format!("{d}/{f}"))).collect()
+    };
+    let sets: [(&str, Vec<String>); 3] = [
+        ("regular", [vec![format!("{windir}\\Fonts\\segoeui.ttf"), "/System/Library/Fonts/Supplemental/Arial.ttf".into()], linux(&["NotoSans-Regular.ttf", "LiberationSans-Regular.ttf", "DejaVuSans.ttf"])].concat()),
+        ("semibold", [vec![format!("{windir}\\Fonts\\seguisb.ttf"), "/System/Library/Fonts/Supplemental/Arial Bold.ttf".into()], linux(&["NotoSans-SemiBold.ttf", "NotoSans-Bold.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf"])].concat()),
+        ("bold", [vec![format!("{windir}\\Fonts\\segoeuib.ttf"), "/System/Library/Fonts/Supplemental/Arial Bold.ttf".into()], linux(&["NotoSans-Bold.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf"])].concat()),
     ];
     let mut defs = egui::FontDefinitions::default();
     for (name, candidates) in sets {
@@ -1466,6 +1516,10 @@ pub fn run() -> std::result::Result<(), String> {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
+    // Linux: OpenGL works on every desktop, including virtual machines without a GPU.
+    #[cfg(target_os = "linux")]
+    let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
+    #[cfg(not(target_os = "linux"))]
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "PPT Show Tools",

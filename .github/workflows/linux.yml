@@ -1,0 +1,184 @@
+# PPT Show Tools for Linux: builds the .deb, .rpm, AppImage and portable
+# .tar.gz for x86_64 and aarch64, runs the test suite against them, installs
+# each package on a clean system and takes screenshots of the window.
+#
+# The files are not published from here: tools/make-release.sh downloads them
+# (gh run download), adds them to SHA256SUMS.txt and signs it with the release
+# key, which never leaves the author's computer.
+name: Linux
+
+on:
+  push:
+    branches: [main, linux]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Debian 11 (glibc 2.31): the app also runs on older distributions.
+    container: debian:bullseye
+    steps:
+      - name: Build tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config xz-utils file \
+            libgtk-3-dev libxkbcommon-dev libgl1-mesa-dev libegl1-mesa-dev \
+            dpkg-dev rpm desktop-file-utils >/dev/null
+      - uses: actions/checkout@v4
+      - name: Rust (same version as the macOS and Windows builds)
+        run: |
+          curl -fsSL --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.1
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Check the desktop file
+        run: desktop-file-validate linux/pptshowtools.desktop
+      - name: Build and package
+        run: linux/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/linux/*
+          if-no-files-found: error
+
+  test:
+    name: Tests (${{ matrix.arch }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/linux
+      - name: Tools the tests use to make their sample files
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg python3-cryptography fonts-noto-core xvfb libgtk-3-0t64 libgl1 libegl1 mesa-utils libgl1-mesa-dri libxkbcommon-x11-0 >/dev/null
+      - name: Unpack the portable copy
+        run: tar -xzf dist/linux/PPTShowTools-*-Linux-${{ matrix.arch }}.tar.gz -C "$RUNNER_TEMP"
+      - name: Test suite
+        working-directory: tests
+        env:
+          PPTSHOWTOOLS_BIN: ${{ runner.temp }}/PPT Show Tools/PPTShowTools
+          PPTSHOWTOOLS_REQUIRE_PDF: "1"
+        run: python3 -m unittest discover -p 'test_*.py' -v
+      - name: Screenshots of the window
+        if: always()
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          mkdir -p screenshots
+          APP="$RUNNER_TEMP/PPT Show Tools/PPTShowTools"
+          python3 tests/make_pictures.py "$RUNNER_TEMP/Pictures"
+          shoot() { # name, then variables
+            local name=$1; shift
+            env PPTSHOWTOOLS_SNAPSHOT="$PWD/screenshots/$name.png" "$@" \
+              timeout 60 xvfb-run -a -s "-screen 0 1280x900x24" "$APP" || echo "screenshot $name failed"
+          }
+          for theme in light dark; do
+            shoot "merge-$theme" PPTSHOWTOOLS_SNAP_FN="Merge" PPTSHOWTOOLS_SNAP_THEME=$theme
+            shoot "images-$theme" PPTSHOWTOOLS_SNAP_FN="Images to PowerPoint" PPTSHOWTOOLS_SNAP_THEME=$theme \
+              PPTSHOWTOOLS_SNAP_FILES="$(ls "$RUNNER_TEMP"/Pictures/*.png | paste -sd '|')"
+            shoot "media-$theme" PPTSHOWTOOLS_SNAP_FN="Extract media" PPTSHOWTOOLS_SNAP_THEME=$theme
+          done
+          ls -l screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.arch }}
+          path: screenshots/*.png
+
+  install:
+    name: Install ${{ matrix.format }} on ${{ matrix.image }} (${{ matrix.arch }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        image: ["debian:bullseye", "ubuntu:24.04", "fedora:latest", "rockylinux:9", "opensuse/tumbleweed", "archlinux:latest"]
+        exclude:
+          # Arch Linux publishes no aarch64 image.
+          - arch: aarch64
+            image: "archlinux:latest"
+        include:
+          - image: "debian:bullseye"
+            format: deb
+          - image: "ubuntu:24.04"
+            format: deb
+          - image: "fedora:latest"
+            format: rpm
+          - image: "rockylinux:9"
+            format: rpm
+          - image: "opensuse/tumbleweed"
+            format: rpm
+          - image: "archlinux:latest"
+            format: AppImage
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist
+      - uses: actions/checkout@v4
+        with:
+          path: source
+          sparse-checkout: tests/make_pictures.py
+          sparse-checkout-cone-mode: false
+      - name: Install
+        run: |
+          set -eux
+          case "${{ matrix.image }}" in
+            debian*|ubuntu*) apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./dist/pptshowtools_*.deb python3 ;;
+            fedora*|rockylinux*) dnf install -y -q ./dist/pptshowtools-*.rpm python3 ;;
+            opensuse*) zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm ./dist/pptshowtools-*.rpm python3 ;;
+            archlinux*) pacman -Sy --noconfirm --needed gtk3 libglvnd libxkbcommon-x11 python >/dev/null
+                        # No FUSE in a container: the AppImage unpacks itself and runs.
+                        APPIMAGE_FILE=$(ls "$PWD"/dist/PPTShowTools-*.AppImage)
+                        chmod +x "$APPIMAGE_FILE"
+                        printf '#!/bin/sh\nAPPIMAGE_EXTRACT_AND_RUN=1 exec %s "$@"\n' "$APPIMAGE_FILE" > /usr/bin/pptshowtools
+                        chmod +x /usr/bin/pptshowtools ;;
+          esac
+      - name: Use the installed app
+        run: |
+          set -eux
+          W=$(mktemp -d)
+          python3 source/tests/make_pictures.py "$W/Pictures" "$W/two-pages.pdf"
+          pptshowtools --images-to-ppt --order random "$W/photos.pptx" "$W/Pictures"
+          pptshowtools --resize --size 1920x1080 "$W/resized.pptx" "$W/photos.pptx"
+          pptshowtools --merge "$W/merged.pptx" "$W/photos.pptx" "$W/resized.pptx"
+          # PDF pages are drawn with the PDFium shipped with the app (none is installed here).
+          pptshowtools --pdf-to-ppt "$W/from-pdf.pptx" "$W/two-pages.pdf" | tee "$W/pdf.json"
+          grep -q '"sourcePage": 2' "$W/pdf.json"
+          pptshowtools --extract-notes "$W/notes.pptx" "$W/merged.pptx"
+          ls -l "$W"

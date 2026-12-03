@@ -134,7 +134,14 @@ fn run_cli(all: &[String]) -> i32 {
                 Ok(0)
             }
             "--install-update" if args.len() == 4 => {
+                #[cfg(windows)]
                 updater::install_portable(&PathBuf::from(args[2]), &PathBuf::from(args[3]))?;
+                #[cfg(not(windows))]
+                if args[2].ends_with(".zip") {
+                    updater::install_portable(&PathBuf::from(args[2]), &PathBuf::from(args[3]))?;
+                } else {
+                    updater::install_portable_tar(&PathBuf::from(args[2]), &PathBuf::from(args[3]))?;
+                }
                 println!("Installed");
                 Ok(0)
             }
@@ -250,6 +257,7 @@ fn main() {
         use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
         let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
+    updater::app_path();
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
         #[cfg(windows)]

@@ -1,7 +1,7 @@
 """Security review, November 2026: hostile packages must be refused cleanly
 (never crash, never write outside the output), and a merge must not carry
 along macros or metadata from the other presentations."""
-import json, stat, subprocess, tempfile, unittest, zipfile
+import json, os, stat, subprocess, tempfile, unittest, zipfile
 from pathlib import Path
 from test_guards import fixture, BIN
 from test_slide_size import deck
@@ -132,8 +132,9 @@ class PdfLimits(unittest.TestCase):
             xref = len(pdf); pdf += f'xref\n0 {len(objects) + 1}\n0000000000 65535 f \n'.encode() + b''.join(f'{x:010} 00000 n \n'.encode() for x in offsets)
             pdf += f'trailer << /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF'.encode(); a.write_bytes(pdf)
             r = run('--pdf-to-ppt', o, a)
-            if 'Windows renderer' in r.stderr:
-                self.skipTest('PDF rendering needs the Windows renderer in this build')
+            # A build without a PDF renderer (the engine compiled on a Mac) skips; Linux CI requires PDFium.
+            if ('Windows renderer' in r.stderr or 'PDFium) is missing' in r.stderr) and not os.environ.get('PPTSHOWTOOLS_REQUIRE_PDF'):
+                self.skipTest('This build has no PDF renderer')
             self.assertEqual(r.returncode, 1, r.stderr); self.assertIn('at most 2000', r.stderr); self.assertFalse(o.exists())
 
 if __name__ == '__main__':
