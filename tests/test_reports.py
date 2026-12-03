@@ -5,7 +5,9 @@ from pathlib import Path
 from test_guards import fixture, BIN
 from test_slide_size import deck
 
+import sys
 WINDOWS_ENGINE = 'windows-target' in str(BIN)
+RUST_ENGINE = WINDOWS_ENGINE or sys.platform.startswith('linux')
 
 def run(*args, **env):
     clean = {k: v for k, v in os.environ.items() if k not in ('PPTSHOWTOOLS_REPORTS_NEXT_TO_OUTPUT', 'PPTSHOWTOOLS_LOG_DIR')}
@@ -35,14 +37,14 @@ class Reports(unittest.TestCase):
             self.assertTrue(any(n.startswith('wide-') and n.endswith('.report.json') for n in names), names)
             self.assertTrue(any(n.startswith('PPTShowTools-ERROR-') for n in names), names)
 
-    @unittest.skipUnless(WINDOWS_ENGINE, 'portable copies exist only on Windows')
+    @unittest.skipUnless(RUST_ENGINE, 'portable copies exist only on Windows and Linux')
     def test_portable_writes_nothing_but_the_output(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d); work, home = d / 'work', d / 'home'
             work.mkdir(); home.mkdir()
             a, b = work / 'a.pptx', work / 'b.pptx'
             fixture(a); deck(b, 9144000, 6858000)
-            env = {'HOME': str(home), 'LOCALAPPDATA': str(home), 'APPDATA': str(home)}
+            env = {'HOME': str(home), 'LOCALAPPDATA': str(home), 'APPDATA': str(home), 'XDG_CONFIG_HOME': str(home), 'XDG_CACHE_HOME': str(home)}
             r = run('--merge', work / 'merged.pptx', a, b, **env)
             self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('Report: none', r.stdout)
             bad = work / 'bad.pptx'; bad.write_bytes(b'not a zip')

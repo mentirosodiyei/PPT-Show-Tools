@@ -5,7 +5,9 @@ from pathlib import Path
 from test_guards import BIN
 
 FFMPEG = shutil.which('ffmpeg') or next((p for p in ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'] if os.path.exists(p)), None)
+import sys
 WINDOWS_ENGINE = 'windows-target' in str(BIN)
+RUST_ENGINE = WINDOWS_ENGINE or sys.platform.startswith('linux')
 NAME = 'PPT Show Tools blurred background'
 
 @unittest.skipUnless(FFMPEG, 'FFmpeg is needed to make the test video')
@@ -46,7 +48,7 @@ class VideoResize(unittest.TestCase):
         self.assertIn('Extension="mp4"', parts['[Content_Types].xml'].decode())
         self.assertFalse(any('blurred still' in l for l in report['limitations']), report['limitations'])
 
-    @unittest.skipUnless(WINDOWS_ENGINE, 'macOS always makes the moving copy itself')
+    @unittest.skipUnless(RUST_ENGINE, 'macOS always makes the moving copy itself')
     def test_without_ffmpeg_a_blurred_still_is_used(self):
         parts, report = self.resize('still.pptx', PPTSHOWTOOLS_FFMPEG=str(self.dir / 'missing'))
         slide = parts['ppt/slides/slide1.xml'].decode()
