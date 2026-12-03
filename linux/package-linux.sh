@@ -35,7 +35,10 @@ mkdir -p "$WORK/pdfium" && tar -xzf "$WORK/$PDFIUM_TGZ" -C "$WORK/pdfium"
 
 # FFmpeg: the current LGPL build of the newest release branch, checked against
 # the checksums published with it.
-FFMPEG_TAG=$(curl -fsSL --retry 3 https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest | sed -n 's/.*"name": *"Latest Auto-Build (\([0-9-]*\) \([0-9]*\):\([0-9]*\))".*/autobuild-\1-\2-\3/p' | head -1)
+# In GitHub Actions the workflow's read-only token avoids the API's limit for anonymous requests.
+API_AUTH=()
+[[ -n "${GITHUB_TOKEN:-}" ]] && API_AUTH=(-H "Authorization: Bearer $GITHUB_TOKEN")
+FFMPEG_TAG=$(curl -fsSL --retry 3 "${API_AUTH[@]}" https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest | sed -n 's/.*"name": *"Latest Auto-Build (\([0-9-]*\) \([0-9]*\):\([0-9]*\))".*/autobuild-\1-\2-\3/p' | head -1)
 [[ -n "$FFMPEG_TAG" ]] || { echo "Cannot find the FFmpeg build." >&2; exit 1; }
 curl -fsSL --retry 3 -o "$WORK/checksums.sha256" "https://github.com/BtbN/FFmpeg-Builds/releases/download/$FFMPEG_TAG/checksums.sha256"
 FFMPEG_TAR=$(awk '{print $2}' "$WORK/checksums.sha256" | tr -d '*' | grep -E "^ffmpeg-n[0-9.]+-[0-9]+-g[0-9a-f]+-$FFMPEG_ARCH-lgpl-[0-9.]+\.tar\.xz$" | sort -V | tail -1)

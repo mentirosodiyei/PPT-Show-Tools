@@ -53,6 +53,8 @@ jobs:
       - name: Check the desktop file
         run: desktop-file-validate linux/pptshowtools.desktop
       - name: Build and package
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: linux/package-linux.sh
       - uses: actions/upload-artifact@v4
         with:
